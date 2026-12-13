@@ -25,7 +25,6 @@
 - Confirmed that Homepage configuration review is deferred until local Windows Tailscale access is established and direct administrative host-port publications are removed.
 
 **Next:**
-- Review any remaining administrative services and determine whether additional private Caddy routes or application configuration changes are required.
 - Configure and verify Tailscale on the local Windows computer, accounting for the existing WSL Tailscale installation.
 - Confirm Homepage and all administrative services work locally and remotely through MagicDNS.
 - Remove direct host-port publications for administrative services together after Tailscale access is fully validated.
