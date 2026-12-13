@@ -26,6 +26,7 @@ Usage: $(basename "$0") <command>
 Commands:
   up       Create required networks and start all projects.
   restart  Stop and start all projects.
+  check    Validate startup prerequisites without starting or stopping services.
   stop     Stop all projects in reverse dependency order.
   status   Show the status of all projects.
   help     Display this help message.
@@ -67,6 +68,144 @@ check_requirements() {
         fi
     done
 }
+
+read_storage_root() {
+    local env_file="$1"
+    local value
+
+    value="$(sed -n 's/^HOMELAB_ROOT=//p' "$env_file" | head -n 1)"
+    value="${value%$'\r'}"
+
+    # Accept simple unquoted or quoted absolute paths.
+    value="${value#\"}"
+    value="${value%\"}"
+    value="${value#\'}"
+    value="${value%\'}"
+
+    if [[ -z "$value" || "$value" != /* ]]; then
+        echo "ERROR: HOMELAB_ROOT is missing or is not an absolute path in $env_file"
+        return 1
+    fi
+
+    printf '%s' "$value"
+}
+
+check_storage_requirements() {
+    local infra_storage_root
+    local media_storage_root
+    local storage_root
+    local path
+
+    echo
+    echo "Checking storage prerequisites..."
+
+    infra_storage_root="$(read_storage_root "${INFRA_DIR}/.env")" || return 1
+    media_storage_root="$(read_storage_root "${MEDIA_DIR}/.env")" || return 1
+
+    if [[ "$infra_storage_root" != "$media_storage_root" ]]; then
+        echo "ERROR: HOMELAB_ROOT differs between infrastructure and media .env files."
+        echo "  Infrastructure: $infra_storage_root"
+        echo "  Media:          $media_storage_root"
+        return 1
+    fi
+
+    storage_root="$infra_storage_root"
+
+    # The current development environment uses the Windows E: drive.
+    # Do not apply this WSL-specific check to a future Linux deployment.
+    if [[ "$storage_root" == /mnt/e/* ]]; then
+        if ! mountpoint -q /mnt/e; then
+            echo "ERROR: Windows E: drive is not mounted at /mnt/e."
+            echo "       Homelab startup aborted."
+            return 1
+        fi
+    fi
+
+    if [[ ! -d "$storage_root" ]]; then
+        echo "ERROR: Homelab storage root does not exist: $storage_root"
+        return 1
+    fi
+
+    local required_directories=(
+        appdata
+        appdata/homepage
+        appdata/uptime-kuma
+        appdata/gluetun
+        appdata/qbittorrent
+        appdata/prowlarr
+        appdata/sonarr
+        appdata/radarr
+        appdata/lidarr
+        appdata/bazarr
+        appdata/jellyfin
+        data
+        data/downloads
+        data/downloads/qbittorrent
+        data/downloads/qbittorrent/complete
+        data/downloads/qbittorrent/incomplete
+        data/downloads/sabnzbd
+        data/downloads/sabnzbd/complete
+        data/downloads/sabnzbd/incomplete
+        data/media
+        data/media/movies
+        data/media/tv
+        data/media/music
+        data/media/books
+        data/media/music-videos
+    )
+
+    for path in "${required_directories[@]}"; do
+        if [[ ! -d "${storage_root}/${path}" ]]; then
+            echo "ERROR: Required storage directory is missing:"
+            echo "       ${storage_root}/${path}"
+            return 1
+        fi
+    done
+
+    echo "  [OK] Storage root: $storage_root"
+    echo "  [OK] Required application and media directories exist."
+
+    local required_files=(
+        "${PROXY_DIR}/caddy/Caddyfile"
+        "${PROXY_DIR}/caddy/Caddyfile.private"
+    )
+
+    for path in "${required_files[@]}"; do
+        if [[ ! -f "$path" || ! -r "$path" ]]; then
+            echo "ERROR: Required Caddy configuration is missing or unreadable:"
+            echo "       $path"
+            return 1
+        fi
+    done
+
+    echo "  [OK] Caddy configuration files exist and are readable."
+}
+
+validate_compose_projects() {
+    local project_dir
+
+    echo
+    echo "Validating Docker Compose configurations..."
+
+    for project_dir in "$INFRA_DIR" "$MEDIA_DIR" "$PROXY_DIR"; do
+        echo "  Checking $(basename "$project_dir")..."
+
+        if ! compose "$project_dir" config --quiet; then
+            echo "ERROR: Compose configuration validation failed:"
+            echo "       $project_dir"
+            return 1
+        fi
+    done
+
+    echo "  [OK] All Compose configurations are valid."
+}
+
+check_start_requirements() {
+    check_requirements || return 1
+    check_storage_requirements || return 1
+    validate_compose_projects || return 1
+}
+
 
 # Create external networks only when they do not exist.
 create_networks() {
@@ -136,15 +275,20 @@ main() {
 
     case "$command" in
         up)
-            check_requirements
+            check_start_requirements
             create_networks
             start_projects
             ;;
         restart)
-            check_requirements
+            check_start_requirements
             stop_projects
             create_networks
             start_projects
+            ;;
+        check)
+            check_start_requirements
+            echo
+            echo "All startup prerequisites passed."
             ;;
         stop)
             check_requirements
